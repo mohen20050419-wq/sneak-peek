@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'" />
+  <title>Sneak Peek</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="theme-dark">
+  <div id="app">
+    <!-- 顶栏：可拖拽 -->
+    <header id="titlebar">
+      <div class="drag-area">
+        <span class="dot" id="state-dot"></span>
+        <span id="page-title">Sneak Peek</span>
+      </div>
+      <div class="tb-btns">
+        <button class="ib" id="btn-back" title="后退 (Alt+←)">
+          <svg viewBox="0 0 16 16"><path d="M10 3 L5 8 L10 13" /></svg>
+        </button>
+        <button class="ib" id="btn-forward" title="前进 (Alt+→)">
+          <svg viewBox="0 0 16 16"><path d="M6 3 L11 8 L6 13" /></svg>
+        </button>
+        <button class="ib" id="btn-reload" title="刷新 (F5)">
+          <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7" /><path d="M13 2.6V5.4H10.2" /></svg>
+        </button>
+        <button class="ib" id="btn-mute" title="静音">
+          <svg viewBox="0 0 16 16"><path d="M3 6h2.5L9 3.4v9.2L5.5 10H3z" /><path class="mute-slash" d="M11 5.6l4 4.8M15 5.6l-4 4.8" /></svg>
+        </button>
+        <button class="ib" id="btn-pin" title="窗口置顶">
+          <svg viewBox="0 0 16 16"><path d="M6 2h4l-.7 4 2.2 2.4H4.5L6.7 6z" /><path d="M8 8.6V14" /></svg>
+        </button>
+        <button class="ib" id="btn-settings" title="设置">
+          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" /></svg>
+        </button>
+        <button class="ib" id="btn-hide" title="隐藏 (Esc)">
+          <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg>
+        </button>
+        <button class="ib danger" id="btn-quit" title="退出程序">
+          <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 内容区 -->
+    <main id="stage">
+      <!-- 起始页 -->
+      <section id="startpage">
+        <div class="sp-inner">
+          <div class="sp-logo">SP</div>
+          <h1>Sneak Peek</h1>
+          <p class="sp-tag">A window that slips away when you look elsewhere.</p>
+          <p class="sp-hint" id="sp-hint">输入网址开始 · 鼠标移出窗口自动隐身</p>
+          <div class="sp-form">
+            <input id="sp-url" type="text" placeholder="粘贴网址，或直接输入要搜的词" spellcheck="false" />
+            <button id="sp-go">打开</button>
+          </div>
+          <div class="sp-presets" id="sp-presets"></div>
+          <div class="sp-keys" id="sp-keys"></div>
+        </div>
+      </section>
+
+      <!-- 网页内容：allowpopups 必须有，否则站点里 target="_blank" 的链接（B站视频卡片就是这样）
+           会被 webview 直接吞掉，表现为点了没反应。真正的弹窗由主进程 setWindowOpenHandler 一律拒绝并改为当前页打开。 -->
+      <webview id="view" partition="persist:moyu" src="about:blank" allowpopups
+               webpreferences="contextIsolation=yes,nodeIntegration=no"></webview>
+
+      <!-- 顶部加载条 -->
+      <div id="loading" class="hidden"><span></span></div>
+
+      <!-- 错误兜底 -->
+      <div id="error" class="hidden">
+        <div class="err-card">
+          <div class="err-icon">!</div>
+          <h2 id="err-title">页面没能打开</h2>
+          <p id="err-desc">可能是网络问题，或者这个网站不允许被嵌入。</p>
+          <p class="err-url" id="err-url"></p>
+          <div class="err-actions">
+            <button id="err-retry" class="primary">重试</button>
+            <button id="err-external">用浏览器打开</button>
+            <button id="err-settings">换个地址</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 设置面板 -->
+      <aside id="panel" class="hidden">
+        <div class="panel-head">
+          <strong>设置</strong>
+          <button class="ib" id="panel-close" title="关闭">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
+        <div class="panel-body">
+          <section class="grp">
+            <h3>内容</h3>
+            <div class="row">
+              <input id="url-input" type="text" placeholder="https://example.com" spellcheck="false" />
+              <button id="url-go" class="primary sm">打开</button>
+            </div>
+            <div class="chips" id="history"></div>
+            <div class="field">
+              <label>显示模式</label>
+              <div class="seg" id="seg-mode">
+                <button data-v="web">网页铺满</button>
+                <button data-v="game">固定画布</button>
+              </div>
+            </div>
+            <div class="field" id="field-canvas">
+              <label>画布尺寸 <span class="tip">游戏/H5 用，窗口比例会锁定</span></label>
+              <div class="row tight">
+                <input id="base-w" type="number" min="320" max="3840" step="1" />
+                <span class="x">×</span>
+                <input id="base-h" type="number" min="200" max="2160" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <label>缩放 <b id="zoom-val">100%</b></label>
+              <input id="zoom" type="range" min="30" max="300" step="5" />
+              <p class="hint" id="zoom-hint"></p>
+            </div>
+          </section>
+
+          <section class="grp">
+            <h3>按站点记忆</h3>
+            <label class="check"><input type="checkbox" id="profiles-enabled" /><span>切到哪个站点就用哪套显示模式</span></label>
+            <p class="hint" id="current-rule">当前站点：—</p>
+            <div class="rules" id="rules"></div>
+            <div class="field">
+              <input id="rule-host" type="text" placeholder="域名，如 bilibili.com" spellcheck="false" />
+              <div class="row" style="margin-top:6px">
+                <select id="rule-mode" class="mini">
+                  <option value="wide">长屏 16:9</option>
+                  <option value="portrait">竖屏 9:16</option>
+                  <option value="web">网页铺满</option>
+                </select>
+                <button id="rule-add" class="sm primary">添加</button>
+              </div>
+            </div>
+            <p class="hint">手动改上面的「显示模式」或「画布尺寸」，会自动写回当前站点的规则。</p>
+          </section>
+
+          <section class="grp">
+            <h3>外观</h3>
+            <div class="field">
+              <label>不透明度 <b id="opacity-val">94%</b></label>
+              <input id="opacity" type="range" min="25" max="100" step="1" />
+            </div>
+            <div class="field">
+              <label>主题</label>
+              <div class="seg" id="seg-theme">
+                <button data-v="dark">深色</button>
+                <button data-v="light">浅色</button>
+              </div>
+            </div>
+            <label class="check"><input type="checkbox" id="always-on-top" /><span>窗口置顶</span></label>
+            <label class="check"><input type="checkbox" id="hide-toolbar" /><span>隐藏工具栏（鼠标移到顶部才出现）</span></label>
+            <label class="check"><input type="checkbox" id="mute-on-hide" /><span>隐藏时自动静音</span></label>
+            <label class="check"><input type="checkbox" id="steal-focus" /><span>唤出时抢占焦点</span></label>
+          </section>
+
+          <section class="grp">
+            <h3>自动隐藏</h3>
+            <label class="check"><input type="checkbox" id="auto-hide" /><span>鼠标移出窗口后自动隐藏</span></label>
+            <label class="check"><input type="checkbox" id="manual-reenter" /><span>手动隐藏后也能用鼠标唤回</span></label>
+            <p class="hint">关闭这项时，点「—」按钮、按 Esc 或应急快捷键隐藏后，只能靠显示快捷键或托盘图标唤回，鼠标划过原位置不会把它带出来。</p>
+            <div class="field">
+              <label>隐藏延迟 <b id="delay-val">500ms</b></label>
+              <input id="hide-delay" type="range" min="0" max="3000" step="50" />
+            </div>
+            <div class="field">
+              <label>唤回半径 <b id="radius-val">18px</b></label>
+              <input id="reenter-radius" type="range" min="4" max="80" step="2" />
+              <p class="hint">隐藏后，鼠标移回窗口原来占的那块位置（向外扩这个半径）就会重新出现；先移开再移回才生效，避免晃动闪烁。</p>
+            </div>
+          </section>
+
+          <section class="grp">
+            <h3>快捷键</h3>
+            <div class="field">
+              <label>显示 / 隐藏</label>
+              <button class="recorder" id="rec-main">Ctrl+Alt+M</button>
+            </div>
+            <div class="field">
+              <label>应急隐藏（只藏不显示）</label>
+              <button class="recorder" id="rec-panic">Ctrl+Alt+H</button>
+            </div>
+            <p class="hint" id="hotkey-status">点击后按下组合键即可修改，Esc 取消。</p>
+          </section>
+
+          <section class="grp">
+            <h3>其它</h3>
+            <label class="check"><input type="checkbox" id="start-hidden" /><span>启动时保持隐藏</span></label>
+            <div class="row">
+              <button id="btn-reset-pos" class="sm">窗口居中</button>
+              <button id="btn-reset-cfg" class="sm danger-line">恢复默认设置</button>
+            </div>
+            <p class="hint">尺寸与位置、以及以上所有设置都会自动保存，下次打开照旧。</p>
+          </section>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 缩放手柄 -->
+    <div class="grip" data-dir="n"></div>
+    <div class="grip" data-dir="s"></div>
+    <div class="grip" data-dir="e"></div>
+    <div class="grip" data-dir="w"></div>
+    <div class="grip corner" data-dir="nw"></div>
+    <div class="grip corner" data-dir="ne"></div>
+    <div class="grip corner" data-dir="se"></div>
+    <div class="grip corner" data-dir="sw"></div>
+
+    <div id="toast" class="hidden"></div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

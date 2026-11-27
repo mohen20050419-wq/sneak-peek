@@ -1,0 +1,14 @@
+{
+  "name": "sneak-peek",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sneak Peek - a floating mini window that slips away when you look elsewhere",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0"
+  }
+}
