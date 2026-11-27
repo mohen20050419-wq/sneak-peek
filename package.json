@@ -38,7 +38,7 @@
     },
     "portable": {
       "artifactName": "SneakPeek-${version}-portable.exe"
-    },
-    "compress": "maximum"
-  }
+    }
+  },
+  "author": "Sneak Peek contributors"
 }
