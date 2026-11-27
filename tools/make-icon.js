@@ -68,22 +68,33 @@ function makePng(size) {
   ])
 }
 
-/** ICO 容器：直接把 PNG 塞进去（Vista 以后系统原生支持） */
-function makeIco(png, size) {
+/**
+ * ICO 容器：多尺寸 PNG 打包（Vista 以后系统原生支持 PNG 压缩的图标）
+ * electron-builder 要求至少 256x256，所以这里从 16 一路做到 256。
+ */
+function makeIco(sizes) {
+  const pngs = sizes.map((s) => ({ s, data: makePng(s) }))
   const head = Buffer.alloc(6)
   head.writeUInt16LE(0, 0)
   head.writeUInt16LE(1, 2)
-  head.writeUInt16LE(1, 4)
-  const entry = Buffer.alloc(16)
-  entry[0] = size >= 256 ? 0 : size
-  entry[1] = size >= 256 ? 0 : size
-  entry[2] = 0
-  entry[3] = 0
-  entry.writeUInt16LE(1, 4)
-  entry.writeUInt16LE(32, 6)
-  entry.writeUInt32LE(png.length, 8)
-  entry.writeUInt32LE(22, 12)
-  return Buffer.concat([head, entry, png])
+  head.writeUInt16LE(pngs.length, 4)
+
+  let offset = 6 + 16 * pngs.length
+  const entries = pngs.map(({ s, data }) => {
+    const e = Buffer.alloc(16)
+    e[0] = s >= 256 ? 0 : s
+    e[1] = s >= 256 ? 0 : s
+    e[2] = 0
+    e[3] = 0
+    e.writeUInt16LE(1, 4)
+    e.writeUInt16LE(32, 6)
+    e.writeUInt32LE(data.length, 8)
+    e.writeUInt32LE(offset, 12)
+    offset += data.length
+    return e
+  })
+
+  return Buffer.concat([head, ...entries, ...pngs.map((p) => p.data)])
 }
 
 const outDir = path.join(__dirname, '..', 'assets')
@@ -92,6 +103,6 @@ fs.mkdirSync(outDir, { recursive: true })
 const tray = makePng(32)
 fs.writeFileSync(path.join(outDir, 'tray.png'), tray)
 fs.writeFileSync(path.join(outDir, 'icon.png'), makePng(256))
-fs.writeFileSync(path.join(outDir, 'icon.ico'), makeIco(makePng(64), 64))
+fs.writeFileSync(path.join(outDir, 'icon.ico'), makeIco([16, 32, 48, 64, 128, 256]))
 
 console.log('icons ready:', tray.length, 'bytes (tray)')

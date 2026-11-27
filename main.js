@@ -13,9 +13,11 @@ const fs = require('node:fs')
 
 // 打包后 app.getName() 会变成 productName("Sneak Peek")，配置目录会跟着变，
 // 导致 exe 版和源码版各用一份配置。这里把 userData 钉死，两边共用。
-try {
-  app.setPath('userData', path.join(app.getPath('appData'), 'sneak-peek'))
-} catch (_) {}
+if (!process.argv.some((a) => a.startsWith('--user-data-dir'))) {
+  try {
+    app.setPath('userData', path.join(app.getPath('appData'), 'sneak-peek'))
+  } catch (_) {}
+}
 
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json')
 
