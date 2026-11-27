@@ -7,9 +7,7 @@ out/
 release/
 
 # 运行时产物 / 本地测试数据
-tools/.testdata/
-tools/.t*/
-tools/.shot*/
+tools/.*
 tools/*.log
 tools/smoke*.png
 *.log
