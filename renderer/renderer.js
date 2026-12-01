@@ -26,8 +26,11 @@ let muted = false
 let panelOpen = false
 let isError = false
 let loadFailed = false
+let crashCount = 0
+let crashResetAt = 0
 let currentHost = ''
 let lastRulesKey = null
+let lastFitKey = null
 
 const PRESETS = [
   { name: '哔哩哔哩', url: 'https://www.bilibili.com' },
@@ -281,6 +284,123 @@ function renderRules(force) {
   }
 }
 
+// ------------------------------------------------------------ 内容自适应
+
+let fitZoom = 0            // 按页面实际宽度算出的缩放；0 = 未测量
+let fitTimer = 0
+let cssKey = null
+let lastFitInfo = null
+
+// 只做"兜底"级别的排版修正，不去重写人家的布局：
+// 图片/视频不撑破容器、表格不撑破页面、长单词和长链接能换行。
+const FALLBACK_CSS = `
+img, video { max-width: 100% !important; height: auto !important; }
+table { max-width: 100% !important; }
+p, li, td, th, h1, h2, h3, h4, a { overflow-wrap: break-word !important; }
+pre { overflow-x: auto !important; }
+`
+
+async function measureContent() {
+  if (!viewReady) return null
+  try {
+    return await view.executeJavaScript(`(() => {
+      const de = document.documentElement
+      if (!de) return null
+      // 注意：不能用 documentElement.clientWidth —— 页面若有 min-width:1100px，
+      // 它返回的是布局宽度而不是可视区宽度，算出来会偏大。
+      const cw = window.innerWidth || de.clientWidth || 0
+      const sw = Math.max(de.scrollWidth || 0, document.body ? document.body.scrollWidth : 0)
+      return { cw, sw }
+    })()`, true)
+  } catch (_) {
+    return null
+  }
+}
+
+/** 根据页面是否横向溢出，算出合适的缩放：整页可见 or 保证字号可读 */
+async function syncContentFit(reason) {
+  if (!cfg || !viewReady) return
+  clearTimeout(fitTimer)
+
+  // 固定画布模式有自己的等比逻辑，不参与
+  if (cfg.mode === 'game' || cfg.contentFit === 'off') {
+    if (fitZoom !== 0) { fitZoom = 0; applyZoomForce() }
+    updateFitHint()
+    return
+  }
+
+  const m = await measureContent()
+  if (!m || !m.cw) { updateFitHint(); return }
+
+  // 关键：页面需要的宽度 sw 是 CSS 像素，与缩放无关；webview 的物理宽度 W 是固定的。
+  // 只要 zoom <= W / sw 就能把整页放下。不能用"当前视口 ÷ 页面宽度"来算——
+  // 视口本身就等于 W/zoom，那样算会自我循环，永远收敛不到正确值。
+  const W = stage.clientWidth || 0
+  const overflow = m.sw > m.cw + 2
+  let z = cfg.zoom
+  if (W > 0 && m.sw > 0) {
+    const fit = W / m.sw
+    if (fit < cfg.zoom - 0.005) {
+      // 只缩不放：页面放得下就维持用户设定的基准缩放
+      z = cfg.contentFit === 'width' ? fit : Math.max(0.55, fit)
+    }
+  }
+  z = clamp(z, 0.3, 3)
+  lastFitInfo = { ...m, overflow, zoom: z, reason }
+  if (Math.abs(z - fitZoom) > 0.002) {
+    fitZoom = z
+    applyZoomForce()
+  }
+  updateFitHint()
+}
+
+function scheduleFit() {
+  clearTimeout(fitTimer)
+  fitTimer = setTimeout(() => syncContentFit('debounce'), 260)
+}
+
+function updateFitHint() {
+  const el = $('fit-hint')
+  if (!el || !cfg) return
+  if (cfg.mode === 'game') {
+    el.textContent = '固定画布模式已按比例等比缩放，无需再适配。'
+    return
+  }
+  if (cfg.contentFit === 'off') {
+    el.textContent = '关闭后按手动缩放显示，页面变窄会出现横向滚动条。'
+    return
+  }
+  if (!lastFitInfo) {
+    el.textContent = cfg.contentFit === 'width'
+      ? '把整页缩到刚好放下，字可能变小。'
+      : '页面放不下时自动缩小，但不会小于 55%，保证字还看得清。'
+    return
+  }
+  if (!lastFitInfo.overflow) {
+    el.textContent = `当前页宽 ${lastFitInfo.cw}px，不需要缩放。`
+    return
+  }
+  const pct = Math.round(lastFitInfo.zoom * 100)
+  el.textContent = cfg.contentFit === 'width'
+    ? `页面需要 ${lastFitInfo.sw}px，已缩到 ${pct}% 让整页可见。`
+    : `页面需要 ${lastFitInfo.sw}px，已缩到 ${pct}%（不低于 55%，保证可读）。`
+}
+
+/** 注入/撤销窄屏兜底样式：跨页面导航会失效，所以每次加载完都要重来一次 */
+async function applyFallbackCss() {
+  if (!viewReady) return
+  if (cssKey) {
+    try { await view.removeInsertedCSS(cssKey) } catch (_) {}
+    cssKey = null
+  }
+  if (!cfg || !cfg.injectCss) return
+  try {
+    cssKey = await view.insertCSS(FALLBACK_CSS)
+  } catch (_) {
+    cssKey = null
+  }
+}
+
 // ------------------------------------------------------------ 缩放 / 画布适配
 
 function effectiveZoom() {
@@ -288,6 +408,8 @@ function effectiveZoom() {
     const w = stage.clientWidth || cfg.baseW
     return clamp(w / cfg.baseW, 0.3, 3)
   }
+  // 网页模式：按内容实际宽度算出来的自适应缩放优先于手动缩放
+  if (cfg && cfg.mode === 'web' && cfg.contentFit !== 'off' && fitZoom > 0) return fitZoom
   return cfg ? cfg.zoom : 1
 }
 
@@ -300,9 +422,12 @@ function applyZoom() {
   }
   const fixed = cfg.mode === 'game' && cfg.autoFit
   $('zoom-val').textContent = Math.round(z * 100) + '%'
+  const fitOn = cfg.mode === 'web' && cfg.contentFit !== 'off'
   $('zoom-hint').textContent = fixed
     ? `固定画布模式下按窗口宽度自动适配（基准 ${cfg.baseW}×${cfg.baseH}）`
-    : '调整网页内容的显示比例，不影响窗口大小。'
+    : fitOn
+      ? '这是基准缩放；页面放不下时会在此基础上自动再缩小。'
+      : '调整网页内容的显示比例，不影响窗口大小。'
   $('zoom').disabled = fixed
 }
 
@@ -329,6 +454,8 @@ function bindView() {
       view.loadURL(u).catch(() => {})
     }
     applyZoomForce()
+    applyFallbackCss()
+    syncContentFit('dom-ready')
     try { view.setAudioMuted(muted) } catch (_) {}
   })
 
@@ -360,6 +487,8 @@ function bindView() {
     }
     updateLayout()
     applyZoomForce()
+    applyFallbackCss()
+    syncContentFit('finish-load')
   })
 
   view.addEventListener('did-fail-load', (e) => {
@@ -395,6 +524,18 @@ function bindView() {
 
   const crashed = () => {
     showLoading(false)
+    const now = Date.now()
+    if (now > crashResetAt) { crashCount = 0; crashResetAt = now + 60000 }
+    if (cfg && cfg.autoReloadOnCrash && crashCount < 2 && currentUrl) {
+      crashCount++
+      toast('页面崩溃了，正在自动恢复…', 2200)
+      setTimeout(() => {
+        try { view.reload() } catch (_) {
+          try { view.loadURL(currentUrl) } catch (_) {}
+        }
+      }, 900)
+      return
+    }
     showError('页面崩溃了', '这个页面消耗了太多资源被系统回收，重新加载一般就能恢复。', currentUrl)
   }
   view.addEventListener('render-process-gone', crashed)
@@ -476,6 +617,13 @@ function bindUI() {
     if (!v) return
     api.setConfig({ mode: v })
   })
+  $('seg-fit').addEventListener('click', (e) => {
+    const v = e.target.dataset && e.target.dataset.v
+    if (!v) return
+    api.setConfig({ contentFit: v })
+  })
+  bindCheck('inject-css', 'injectCss')
+
   $('seg-theme').addEventListener('click', (e) => {
     const v = e.target.dataset && e.target.dataset.v
     if (!v) return
@@ -539,7 +687,7 @@ function bindUI() {
   window.addEventListener('blur', () => api.pointerDown(false))
 
   // 窗口尺寸变化 -> 重新适配缩放
-  window.addEventListener('resize', scheduleZoom)
+  window.addEventListener('resize', () => { scheduleZoom(); scheduleFit() })
 
   // 本地快捷键
   document.addEventListener('keydown', (e) => {
@@ -784,6 +932,8 @@ function applyConfig(next) {
   $('btn-pin').classList.toggle('on', cfg.alwaysOnTop)
 
   document.querySelectorAll('#seg-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === cfg.mode))
+  document.querySelectorAll('#seg-fit button').forEach((b) => b.classList.toggle('on', b.dataset.v === cfg.contentFit))
+  $('inject-css').checked = cfg.injectCss !== false
   document.querySelectorAll('#seg-theme button').forEach((b) => b.classList.toggle('on', b.dataset.v === cfg.theme))
   $('field-canvas').style.display = cfg.mode === 'game' ? '' : 'none'
 
@@ -802,6 +952,17 @@ function applyConfig(next) {
   applyZoom()
   renderRules()
   updateCurrentRule()
+  updateFitHint()
+
+  // 适配相关的设置变了才重新测量，避免每次滑块拖动都去读页面
+  const fitKey = [cfg.mode, cfg.zoom, cfg.contentFit, cfg.injectCss].join('|')
+  if (fitKey !== lastFitKey) {
+    lastFitKey = fitKey
+    if (viewReady) {
+      applyFallbackCss()
+      syncContentFit('cfg')
+    }
+  }
 }
 
 // ------------------------------------------------------------ 启动

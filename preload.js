@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('sneakPeek', {
   quit: () => ipcRenderer.invoke('win:quit'),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
 
+  // 仅供自动化测试：主进程未启用 MOYU_FAKE_CURSOR 时不会响应
+  testCursor: (x, y) => ipcRenderer.send('test:cursor', x, y),
+  testState: () => ipcRenderer.invoke('test:state'),
+
   setProfile: (host, rule) => ipcRenderer.invoke('profile:set', host, rule),
   deleteProfile: (host) => ipcRenderer.invoke('profile:delete', host),
 

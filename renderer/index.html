@@ -120,6 +120,16 @@
               <input id="zoom" type="range" min="30" max="300" step="5" />
               <p class="hint" id="zoom-hint"></p>
             </div>
+            <div class="field">
+              <label>内容适配 <span class="tip">窗口变窄时页面自动缩放</span></label>
+              <div class="seg" id="seg-fit">
+                <button data-v="off">关闭</button>
+                <button data-v="width">整页可见</button>
+                <button data-v="smart">智能</button>
+              </div>
+              <p class="hint" id="fit-hint"></p>
+            </div>
+            <label class="check"><input type="checkbox" id="inject-css" /><span>窄屏排版优化（图片/表格/换行）</span></label>
           </section>
 
           <section class="grp">

@@ -31,6 +31,12 @@ const DEFAULTS = {
   hideDelay: 500,
   reenterRadius: 18,
   manualReenter: false,
+  edgeMargin: 8,        // 离场容差：鼠标要越过边界这么多 px 才算"离开"（抗贴边操作与手抖）
+  revealDwell: 110,     // 隐藏后鼠标在热区里停多久才唤回（抗快速划过）
+  minVisible: 550,      // 显示后最少停留多久（抗"闪一下"）
+  contentFit: 'smart',  // off | width | smart —— 窗口变窄时页面自动缩放
+  injectCss: true,      // 注入窄屏兜底样式（图片/表格/换行）
+  autoReloadOnCrash: true,
   hotkey: 'Ctrl+Alt+M',
   panicHotkey: 'Ctrl+Alt+H',
   zoom: 1,
@@ -116,6 +122,12 @@ function sanitize(raw) {
     hideDelay: Math.round(clamp(num(c.hideDelay, d.hideDelay), 0, 5000)),
     reenterRadius: Math.round(clamp(num(c.reenterRadius, d.reenterRadius), 4, 80)),
     manualReenter: !!c.manualReenter,
+    edgeMargin: Math.round(clamp(num(c.edgeMargin, d.edgeMargin), 0, 40)),
+    revealDwell: Math.round(clamp(num(c.revealDwell, d.revealDwell), 0, 800)),
+    minVisible: Math.round(clamp(num(c.minVisible, d.minVisible), 0, 5000)),
+    contentFit: ['off', 'width', 'smart'].includes(c.contentFit) ? c.contentFit : d.contentFit,
+    injectCss: c.injectCss !== false,
+    autoReloadOnCrash: c.autoReloadOnCrash !== false,
     hotkey: typeof c.hotkey === 'string' ? c.hotkey.trim() : d.hotkey,
     panicHotkey: typeof c.panicHotkey === 'string' ? c.panicHotkey.trim() : d.panicHotkey,
     zoom: clamp(num(c.zoom, d.zoom), 0.3, 3),
@@ -219,14 +231,20 @@ const ST = { SHOWN: 'shown', PENDING: 'pending', HIDDEN: 'hidden' }
 
 let hideState = ST.SHOWN
 let hideDeadline = 0
+let hideAt = 0             // 上次隐藏的时刻（隐藏够久后允许"晃鼠标"唤回）
+let shownAt = 0            // 上次显示的时刻（最小存活时间用）
 let armed = false          // 鼠标是否"进过"窗口；热键唤出时鼠标可能不在窗内，此时不立即隐藏
-let wakeArmed = false      // 隐藏后鼠标是否已离开唤回热区（避免刚隐藏就立刻弹回闪烁）
+let wakeArmed = false      // 隐藏后是否已解除"防误唤"（离开过热区，或隐藏够久后晃了鼠标）
+let insideState = false    // 滞回判定：当前是否算"鼠标在窗内"，避免边界抖动反复翻转
+let zoneEnterAt = 0        // 鼠标进入唤回热区的时刻（配合 revealDwell 抗快速划过）
 let mouseRestore = true    // 本次隐藏是否允许鼠标唤回：只有"自动隐藏"才允许
 let pointerDown = false
 let panelOpen = false
 let resizeActive = false
 let suspendUntil = 0       // 交互后短暂挂起自动隐藏
 let pollTimer = null
+let lastCursor = { x: -99999, y: -99999 }
+let lastMoveAt = 0
 
 function broadcast(channel, payload) {
   if (win && !win.isDestroyed() && rendererReady) {
@@ -236,39 +254,77 @@ function broadcast(channel, payload) {
 
 const nowTs = () => Date.now()
 
+const FAKE_CURSOR = process.env.MOYU_FAKE_CURSOR === '1'
+let fakeCursor = null
+
 function tick() {
   if (!win || win.isDestroyed()) return
-  const p = screen.getCursorScreenPoint()
+  const now = nowTs()
+  const p = FAKE_CURSOR && fakeCursor ? fakeCursor : screen.getCursorScreenPoint()
 
-  if (hideState === ST.HIDDEN) {
-    // 手动隐藏（点按钮 / 快捷键 / Esc）时默认不响应鼠标，否则"藏起来"就没意义了
-    if (!mouseRestore) return
-    // 热区 = 窗口原来占的那块位置向外扩 reenterRadius，鼠标移回来就唤出。
-    // 但必须先"离开热区"一次，否则刚隐藏完鼠标还贴在边上会立刻弹回，形成闪烁。
-    const b = win.getBounds()
-    const inZone = pointInRect(p, b, cfg.reenterRadius)
-    if (!wakeArmed) {
-      if (!inZone) wakeArmed = true
-      return
-    }
-    if (inZone) showWindow(false, 'reenter')
-    return
+  // 只把"够明显的移动"算作移动，避免 1px 抖动误判
+  if (Math.abs(p.x - lastCursor.x) + Math.abs(p.y - lastCursor.y) >= 3) {
+    lastCursor = p
+    lastMoveAt = now
   }
-
-  const visible = win.isVisible()
-  if (!visible) { hideState = ST.SHOWN; armed = false; return }
 
   const b = win.getBounds()
-  const inside = pointInRect(p, b, EDGE_TOLERANCE)
 
-  const suppressed = !cfg.autoHide || panelOpen || pointerDown || resizeActive || nowTs() < suspendUntil
-  if (suppressed) {
-    if (hideState === ST.PENDING) hideState = ST.SHOWN
-    if (inside) armed = true
+  // ---------------- 隐藏态：等鼠标回到它原来的位置
+  if (hideState === ST.HIDDEN) {
+    // 手动隐藏（点按钮 / 快捷键 / Esc）默认不响应鼠标，否则"藏起来"就没意义了
+    if (!mouseRestore) return
+
+    // 热区 = 窗口原矩形向外扩 reenterRadius
+    const inZone = pointInRect(p, b, cfg.reenterRadius)
+
+    if (!wakeArmed) {
+      // 解除"防误唤"有两条路：
+      //   1) 鼠标离开热区 —— 最常见，正常使用就是这条
+      //   2) 隐藏超过 600ms 后鼠标仍在热区里动 —— 解决 Alt-Tab 切回来后鼠标停在原地、
+      //      怎么晃都唤不回的失灵（以前只有第 1 条路，这个场景会彻底卡死）
+      if (!inZone) {
+        wakeArmed = true
+        zoneEnterAt = 0
+      } else if (now - hideAt > 600 && now - lastMoveAt < 400 && pointInRect(p, b, 0)) {
+        wakeArmed = true
+        zoneEnterAt = now
+      } else {
+        return
+      }
+    }
+
+    if (!inZone) {
+      zoneEnterAt = 0
+      return
+    }
+    if (!zoneEnterAt) zoneEnterAt = now
+    // 停够 revealDwell 才唤回：快速划过不会把窗口"划"出来
+    if (now - zoneEnterAt >= cfg.revealDwell) showWindow(false, 'reenter')
     return
   }
 
-  if (inside) {
+  // ---------------- 显示态
+  if (!win.isVisible()) {
+    hideState = ST.SHOWN
+    armed = false
+    insideState = false
+    return
+  }
+
+  // 滞回判定：已经算"在内"时用外扩容差，已经算"在外"时用内缩容差。
+  // 鼠标贴着窗口边缘操作、或者手抖越过 1-2px 时，状态不会来回翻转。
+  const m = Math.max(0, cfg.edgeMargin)
+  insideState = insideState ? pointInRect(p, b, m) : pointInRect(p, b, -m)
+
+  const suppressed = !cfg.autoHide || panelOpen || pointerDown || resizeActive || now < suspendUntil
+  if (suppressed) {
+    if (hideState === ST.PENDING) hideState = ST.SHOWN
+    if (insideState) armed = true
+    return
+  }
+
+  if (insideState) {
     armed = true
     if (hideState === ST.PENDING) hideState = ST.SHOWN
     return
@@ -278,12 +334,27 @@ function tick() {
 
   if (hideState === ST.SHOWN) {
     hideState = ST.PENDING
-    hideDeadline = nowTs() + cfg.hideDelay
+    hideDeadline = now + cfg.hideDelay
     return
   }
-  if (hideState === ST.PENDING && nowTs() >= hideDeadline) {
+
+  if (hideState === ST.PENDING && now >= hideDeadline) {
+    // 最小存活时间：刚显示就被划走时，别立刻消失（否则看着像闪了一下）
+    if (now - shownAt < cfg.minVisible) return
     doHide(false)
   }
+}
+
+/** 自适应轮询：显示时快一点（快速响应移出），隐藏时省一点（省 CPU/电量） */
+function schedulePoll() {
+  if (pollTimer) clearTimeout(pollTimer)
+  let interval = 60
+  if (hideState === ST.HIDDEN) interval = 90
+  else if (!win || win.isDestroyed() || !win.isVisible()) interval = 200
+  pollTimer = setTimeout(() => {
+    try { tick() } catch (err) { console.error('[autohide] tick 异常：', err.message) }
+    schedulePoll()
+  }, interval)
 }
 
 function doHide(manual) {
@@ -291,8 +362,10 @@ function doHide(manual) {
   // 自动隐藏（鼠标移出）才允许鼠标移回来唤出；手动隐藏默认只能靠快捷键/托盘唤回
   mouseRestore = manual ? !!cfg.manualReenter : true
   hideState = ST.HIDDEN
+  hideAt = nowTs()
   armed = false
   wakeArmed = false
+  zoneEnterAt = 0
   persistBounds()
   if (cfg.muteOnHide) broadcast('cmd:mute', true)
   win.hide()
@@ -307,7 +380,11 @@ function doHide(manual) {
 function showWindow(activate, reason) {
   if (!win || win.isDestroyed()) return
   hideState = ST.SHOWN
+  shownAt = nowTs()
   armed = false
+  insideState = false
+  wakeArmed = false
+  zoneEnterAt = 0
   mouseRestore = true
   if (activate || cfg.stealFocus) win.show()
   else win.showInactive()
@@ -431,6 +508,7 @@ function buildWindow() {
     if (cfg.startHidden) {
       // 启动即隐身：不 show，直接进入隐藏态，鼠标移回窗口位置或按快捷键唤出
       hideState = ST.HIDDEN
+      hideAt = nowTs()
       wakeArmed = false
       broadcast('cmd:visible', false)
     } else {
@@ -464,6 +542,19 @@ function buildWindow() {
     }
   })
 
+  // 失焦时把"鼠标已经在窗外"的情况立刻转入待隐藏，比等下一轮询快一拍
+  win.on('blur', () => {
+    if (!win || win.isDestroyed() || !cfg.autoHide || !armed) return
+    if (hideState !== ST.SHOWN) return
+    try {
+      const p = screen.getCursorScreenPoint()
+      if (!pointInRect(p, win.getBounds(), cfg.edgeMargin)) {
+        hideState = ST.PENDING
+        hideDeadline = nowTs() + cfg.hideDelay
+      }
+    } catch (_) {}
+  })
+
   win.on('show', () => broadcast('cmd:visible', true))
   win.on('hide', () => broadcast('cmd:visible', false))
   win.on('closed', () => { win = null; rendererReady = false })
@@ -475,7 +566,7 @@ function buildWindow() {
     return { action: 'deny' }
   })
 
-  pollTimer = setInterval(tick, 90)
+  schedulePoll()
 }
 
 // ---------------------------------------------------------------- 首次运行：桌面快捷方式
@@ -832,6 +923,16 @@ function setupIpc() {
     return { ok: true, cfg }
   })
 
+  if (FAKE_CURSOR) {
+    ipcMain.on('test:cursor', (_e, x, y) => { fakeCursor = { x, y }; tick() })
+    ipcMain.handle('test:state', () => ({
+      state: hideState,
+      visible: win && !win.isDestroyed() ? win.isVisible() : false,
+      armed, wake: wakeArmed, inside: insideState,
+      zoom: cfg.contentFit
+    }))
+  }
+
   ipcMain.handle('shell:open', (_e, url) => {
     if (isHttp(url)) shell.openExternal(url)
   })
@@ -1004,7 +1105,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
-    if (pollTimer) clearInterval(pollTimer)
+    if (pollTimer) clearTimeout(pollTimer)
     persistBounds()
     saveConfig(true)
     globalShortcut.unregisterAll()
